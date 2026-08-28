@@ -1,0 +1,4 @@
+// Icon resource embedded into CodexUsage.dll.
+// Loaded at runtime via LoadImageW(g_hModule, MAKEINTRESOURCEW(1), IMAGE_ICON, ...).
+// Must use a numeric ID so MAKEINTRESOURCEW works.
+1 ICON "icon.ico"
