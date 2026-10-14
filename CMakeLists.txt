@@ -9,6 +9,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(CodexUsageTMPlugin SHARED
     src/CodexUsagePlugin.cpp
     src/CodexUsagePlugin.h
+    src/CodexUsageParser.h
     include/PluginInterface.h
     include/mini_json.hpp
     res/icon.rc
@@ -47,3 +48,18 @@ target_link_libraries(CodexUsageTMPlugin PRIVATE
 )
 
 install(TARGETS CodexUsageTMPlugin RUNTIME DESTINATION plugins)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(CodexUsageTests
+        tests/CodexUsageTests.cpp
+        src/CodexUsagePlugin.cpp
+    )
+    target_include_directories(CodexUsageTests PRIVATE include src)
+    if(MSVC)
+        target_compile_options(CodexUsageTests PRIVATE /W3 /permissive- /utf-8 /EHsc
+            /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DWIN32_LEAN_AND_MEAN)
+    endif()
+    target_link_libraries(CodexUsageTests PRIVATE kernel32 user32 shell32)
+    add_test(NAME CodexUsageCompatibility COMMAND CodexUsageTests)
+endif()

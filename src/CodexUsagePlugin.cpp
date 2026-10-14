@@ -1,3 +1,4 @@
+// Original author: whoyang233 (MIT License).
 #include "CodexUsagePlugin.h"
 
 #include <shellapi.h>
@@ -115,18 +116,6 @@ std::string JsonEscape(const std::string& s) {
         }
     }
     return out;
-}
-
-// ---------------------------------------------------------------------------
-// Format a unix-seconds epoch into a local-time ISO-ish string (readable).
-// ---------------------------------------------------------------------------
-std::string FormatLocalTime(time_t epoch) {
-    if (epoch <= 0) return std::string();
-    struct tm tmv {};
-    if (localtime_s(&tmv, &epoch) != 0) return std::string();
-    char buf[64];
-    std::strftime(buf, sizeof(buf), "%m-%d %H:%M", &tmv);
-    return buf;
 }
 
 // ---------------------------------------------------------------------------
@@ -696,7 +685,7 @@ void CodexAppServerClient::PollLoop() {
         mini_json::Value res; std::string err;
         if (!Request("initialize",
                      "{\"clientInfo\":{\"name\":\"codex_usage_tmplugin\","
-                     "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.0\"}}",
+                     "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.1\"}}",
                      res, err, 15000)) {
             std::lock_guard<std::mutex> sl(m_snapshotMutex);
             m_snapshot.valid = false;
@@ -731,7 +720,7 @@ void CodexAppServerClient::PollLoop() {
                 mini_json::Value res; std::string err;
                 if (Request("initialize",
                              "{\"clientInfo\":{\"name\":\"codex_usage_tmplugin\","
-                             "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.0\"}}",
+                             "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.1\"}}",
                              res, err, 15000)) {
                     SendNotify("initialized", "{}");
                     m_initialized.store(true);
@@ -762,12 +751,8 @@ void CodexAppServerClient::DoRefresh() {
     mini_json::Value accountRes, rateLimitRes;
     std::string err;
 
-    if (!Request("account/read", "{\"refreshToken\":false}", accountRes, err)) {
-        snap.lastError = "account/read: " + err;
-        std::lock_guard<std::mutex> sl(m_snapshotMutex);
-        m_snapshot = snap;
-        return;
-    }
+    // Account metadata is optional; the quota response also carries planType.
+    Request("account/read", "{\"refreshToken\":false}", accountRes, err);
     if (!Request("account/rateLimits/read", "{}", rateLimitRes, err)) {
         snap.lastError = "rateLimits/read: " + err;
         std::lock_guard<std::mutex> sl(m_snapshotMutex);
@@ -775,63 +760,7 @@ void CodexAppServerClient::DoRefresh() {
         return;
     }
 
-    // account info
-    if (const mini_json::Value* acc = accountRes.find("account")) {
-        if (const mini_json::Value* t = acc->find("type")) snap.accountType = t->as_string();
-        if (const mini_json::Value* p = acc->find("planType")) snap.planType = p->as_string();
-    }
-    if (const mini_json::Value* ra = accountRes.find("requiresOpenaiAuth"))
-        (void)ra->as_bool();
-
-    // rate limits. Try rateLimitsByLimitId first (matches current server.mjs),
-    // fall back to single rateLimits object.
-    const mini_json::Value* limitsMap = rateLimitRes.find("rateLimitsByLimitId");
-    const mini_json::Value* limitsObj = rateLimitRes.find("rateLimits");
-
-    const mini_json::Value* codexLimit = nullptr;
-    if (limitsMap && limitsMap->is_object()) {
-        for (const auto& kv : limitsMap->obj) {
-            if (kv.first == "codex" || !codexLimit) {
-                codexLimit = &kv.second;
-                if (kv.first == "codex") break;
-            }
-        }
-    } else if (limitsObj && limitsObj->is_object()) {
-        codexLimit = limitsObj;
-    }
-
-    if (codexLimit) {
-        auto read_window = [](const mini_json::Value* w, int& used, int& remaining,
-                              int& windowMins, std::string& resetsLocal) {
-            if (!w) return;
-            const mini_json::Value* up = w->find("usedPercent");
-            if (up && up->is_number()) {
-                used = static_cast<int>(up->num + 0.5);
-                if (used < 0) used = 0;
-                if (used > 100) used = 100;
-                remaining = 100 - used;
-            }
-            const mini_json::Value* wd = w->find("windowDurationMins");
-            if (wd && wd->is_number()) windowMins = static_cast<int>(wd->as_int());
-            const mini_json::Value* ra = w->find("resetsAt");
-            if (ra && ra->is_number()) resetsLocal = FormatLocalTime(static_cast<time_t>(ra->as_int()));
-        };
-        read_window(codexLimit->find("primary"), snap.primaryUsed, snap.primaryRemaining,
-                    snap.primaryWindowMins, snap.primaryResetsAtLocal);
-        read_window(codexLimit->find("secondary"), snap.weeklyUsed, snap.weeklyRemaining,
-                    snap.weeklyWindowMins, snap.weeklyResetsAtLocal);
-        if (const mini_json::Value* c = codexLimit->find("credits")) {
-            if (const mini_json::Value* hc = c->find("hasCredits")) snap.hasCredits = hc->as_bool(false);
-        }
-    }
-
-    if (const mini_json::Value* rc = rateLimitRes.find("rateLimitResetCredits")) {
-        if (const mini_json::Value* ac = rc->find("availableCount"))
-            snap.resetCreditsAvailable = static_cast<int>(ac->as_int(-1));
-    }
-
-    snap.valid = (snap.primaryUsed >= 0 || snap.weeklyUsed >= 0);
-    if (!snap.valid) snap.lastError = "no usage data parsed";
+    snap = ParseCodexUsageResponse(accountRes, rateLimitRes);
 
     {
         std::lock_guard<std::mutex> sl(m_snapshotMutex);
@@ -1117,12 +1046,17 @@ void CodexUsagePlugin::DataRequired() {
     if (snap.valid) {
         std::wostringstream ss;
         ss << L"Codex \u7528\u91cf";
+        if (!snap.planType.empty()) ss << L" (" << Utf8ToWide(snap.planType) << L")";
         if (snap.primaryRemaining >= 0)
             ss << L"\n5h \u5269\u4f59: " << snap.primaryRemaining << L"%";
+        else
+            ss << L"\n5h \u7a97\u53e3: \u672a\u63d0\u4f9b";
         if (!snap.primaryResetsAtLocal.empty())
             ss << L" (\u91cd\u7f6e " << Utf8ToWide(snap.primaryResetsAtLocal) << L")";
         if (snap.weeklyRemaining >= 0)
             ss << L"\n7d \u5269\u4f59: " << snap.weeklyRemaining << L"%";
+        else
+            ss << L"\n7d \u7a97\u53e3: \u672a\u63d0\u4f9b";
         if (!snap.weeklyResetsAtLocal.empty())
             ss << L" (\u91cd\u7f6e " << Utf8ToWide(snap.weeklyResetsAtLocal) << L")";
         if (snap.resetCreditsAvailable >= 0)
@@ -1139,9 +1073,9 @@ const wchar_t* CodexUsagePlugin::GetInfo(PluginInfoIndex index) {
     switch (index) {
         case TMI_NAME:        return L"Codex Usage";
         case TMI_DESCRIPTION: return L"\u663e\u793a Codex 5\u5c0f\u65f6/\u6bcf\u5468\u9650\u989d\u5269\u4f59\u767e\u5206\u6bd4";
-        case TMI_AUTHOR:      return L"Codex Usage Monitor";
+        case TMI_AUTHOR:      return L"whoyang233";
         case TMI_COPYRIGHT:   return L"MIT";
-        case TMI_VERSION:     return L"1.0.0";
+        case TMI_VERSION:     return L"1.0.1";
         case TMI_URL:         return L"https://github.com/zhongyang219/TrafficMonitor";
         default:              return L"";
     }

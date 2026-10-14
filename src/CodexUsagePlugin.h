@@ -1,6 +1,6 @@
 #pragma once
 #include "PluginInterface.h"
-#include "mini_json.hpp"
+#include "CodexUsageParser.h"
 
 // HANDLE and Windows process APIs are used in private members below.
 #ifndef WIN32_LEAN_AND_MEAN
@@ -19,30 +19,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-// ---------------------------------------------------------------------------
-// Cached, thread-safe snapshot of Codex usage data fetched from app-server.
-// ---------------------------------------------------------------------------
-struct CodexUsageSnapshot {
-    bool valid = false;
-    std::string lastError;
-
-    // Percent values are 0..100, or -1 when unknown.
-    int primaryUsed = -1;
-    int primaryRemaining = -1;
-    int weeklyUsed = -1;
-    int weeklyRemaining = -1;
-
-    std::string primaryResetsAtLocal;  // human-readable local time
-    std::string weeklyResetsAtLocal;
-    int primaryWindowMins = 0;
-    int weeklyWindowMins = 0;
-
-    int resetCreditsAvailable = -1;
-    bool hasCredits = false;
-    std::string planType;
-    std::string accountType;
-};
 
 // ---------------------------------------------------------------------------
 // Built-in client that spawns `codex app-server --stdio` and speaks the
