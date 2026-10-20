@@ -1,120 +1,106 @@
-# Codex Usage TMPlugin
+# Codex Usage TrafficMonitor Plugin
 
-原作者：**whoyang233**。按仓库 MIT License 发布。
+在 TrafficMonitor 任务栏中显示 Codex 的 **5 小时和每周剩余额度**，支持自动布局和黑白灰显示。
 
-在 TrafficMonitor 任务栏显示 **Codex 5 小时限额剩余百分比** 与 **每周限额剩余百分比** 的插件。
+原作者：**whoyang233**。遵循仓库 [LICENSE](LICENSE)。
 
-内置 `codex app-server --stdio` 客户端，**不需要** 单独运行 Node 监控服务。插件会自动启动 Codex 的 app-server 子进程并按 JSON-RPC 协议拉取用量，每 60 秒刷新一次。
+[下载最新 DLL](https://github.com/whoyang233/codex-usage-trafficmonitor-plugin/releases/latest) · [v1.0.2 发布说明](https://github.com/whoyang233/codex-usage-trafficmonitor-plugin/releases/tag/v1.0.2)
 
-## 功能
+## 显示效果
 
-- 两个任务栏显示项：
-  - **Codex 5h限额** — 显示 5 小时窗口的剩余百分比
-  - **Codex 7d限额** — 显示 7 天（周）窗口的剩余百分比
-- 自带资源占用进度条（TrafficMonitor 原生支持），按已用百分比绘制。
-- 鼠标悬停提示显示套餐、剩余百分比、重置时间、可用重置额度；未提供的窗口会明确说明。
-- 按 `windowDurationMins` 识别 5 小时（300 分钟）和每周（10080 分钟）窗口，兼容 Pro 系列仅返回每周额度的响应。
-- 左键点击显示项立即触发刷新。
-- 右键菜单「立即刷新 Codex 用量」命令。
+![额度显示预览](docs/display-preview.png)
 
-## 依赖
+上图使用真实插件绘制函数和模拟额度生成。上方依次展示双额度、仅每周额度、无色模式、0% 和 100%；下方展示与网速、CPU、内存文字并排时的效果。此图为离屏预览。
 
-- **不需要** Node.js、PowerShell 服务、外部 HTTP 接口。
-- 需要本机已安装并登录的 **Codex 桌面版**（`%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`），或 `codex.exe` 出现在 `PATH` 中。
-- 需要 TrafficMonitor 1.82 及以上版本（支持插件系统，接口版本 8）。
+- **双额度**：上行 `5H`，下行 `7D`，数值下方显示细横向进度条。
+- **仅每周额度**：已识别的 Pro 系列、Business、Enterprise 等套餐，在成功读取每周额度且未提供 5 小时窗口时，自动隐藏 5H；7D 的标签在上、数字在下，右侧细进度条从上向下填充，使用任务栏双行高度。
+- **透明背景**：不绘制整块彩色底板、卡片边框或阴影，保留宿主背景。标签和数字默认白色，并分别跟随 TrafficMonitor 的标签和数值文字颜色设置。
+- **无色模式**：只使用黑白灰显示文字和进度，自定义文字颜色也会转换为灰阶。
 
-## 构建
+进度条表示**剩余额度**。彩色模式下，剩余 ≥80% 为绿色，30–79% 为黄色，<30% 为红色。`7D` 表示每周窗口，不是 7 小时。
 
-### 前置条件
+## 安装与升级
 
-- CMake 3.15+
-- Visual Studio 2019/2022（含 C++ 桌面开发组件），或带 MSVC 的 Build Tools
+### 环境要求
 
-### 编译步骤
+- Windows x64；Release 中的 DLL 适用于 **64 位 TrafficMonitor**。
+- TrafficMonitor 1.82+，宿主需支持插件接口版本 8；全高布局依赖该接口的独占双行功能。
+- 已安装并登录 Codex。插件从 `PATH` 中查找 `codex.exe`，或使用 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`。
+- 插件内置 app-server 客户端，无需另外运行 Node.js、PowerShell 监控服务或外部 HTTP 服务。
+
+### 安装步骤
+
+1. 从 [Release](https://github.com/whoyang233/codex-usage-trafficmonitor-plugin/releases/latest) 下载 `CodexUsage.dll`。
+2. 退出 TrafficMonitor。升级时先备份原来的 `plugins\CodexUsage.dll`，再将新 DLL 放入 TrafficMonitor 主程序目录的 `plugins` 文件夹。
+3. 重启 TrafficMonitor，在「其他功能 → 插件管理」中确认 Codex Usage 已加载，版本为 `1.0.2`。
+4. 在「任务栏窗口设置 → 显示设置」中勾选 **Codex 额度**。
+
+**从 1.0.0 / 1.0.1 升级时，需要重新勾选一次「Codex 额度」。** 原有两个显示项已合并为一个自动布局显示项，避免隐藏 5H 后留下空白占位。原来的轮询间隔配置继续有效。
+
+## 设置与操作
+
+| 操作 | 作用 |
+| --- | --- |
+| 左键单击显示项 | 立即刷新额度 |
+| 右键插件菜单「立即刷新 Codex 用量」 | 立即刷新额度 |
+| 右键插件菜单「无色模式（黑白灰）」 | 切换无色模式，勾选状态代表已启用 |
+| 插件管理 → Codex Usage → 选项 | 设置轮询间隔与无色模式 |
+| TrafficMonitor 文字颜色设置 | 分别调整标签与数值文字颜色 |
+
+默认每 60 秒刷新一次，可设置为 15–3600 秒。设置保存至 TrafficMonitor 插件配置目录中的 `codex_usage.ini`：
+
+```ini
+[settings]
+pollIntervalSec=60
+monochrome=0
+```
+
+`monochrome=1` 开启无色模式，`0` 使用彩色细进度条。
+
+## 额度读取与异常显示
+
+插件在后台启动隐藏的 `codex.exe app-server --stdio` 子进程，通过 JSON-RPC 的 `account/read` 和 `account/rateLimits/read` 获取套餐与额度，缓存结果供 TrafficMonitor 绘制。子进程意外退出时会尝试重启。
+
+- 根据 `windowDurationMins` 识别 5 小时（300 分钟）与每周（10080 分钟）窗口，不固定假定 `primary` 一定是 5 小时额度。旧服务端省略或返回空的窗口时长时，保留历史位置映射。
+- 优先选择多额度列表中的 `codex`；无可用窗口时回退到有效的旧版 `rateLimits`，不混用其他模型的额度。
+- 只有有效的每周额度响应且确认没有 5 小时窗口时，才对已识别的 Pro 系列及更高套餐收起 5H。套餐或可用窗口变化后自动调整布局。
+- 首次刷新前、未登录、读取失败、未知套餐，或已报告 5 小时窗口但用量未知时，保留相应占位。未知用量显示 `--%`，不会显示成 100% 剩余；鼠标悬停可查看套餐、重置时间、未提供的窗口或错误信息。
+- API Key 或 Bedrock 身份可能不支持订阅额度查询。未知窗口时长不会标为 5H / 7D。
+
+插件不直接读取、保存或输出 OAuth 令牌与 API Key，认证由已登录的 Codex 子进程处理。协议参考：[OpenAI app-server 文档](https://learn.chatgpt.com/docs/app-server)。
+
+## 构建与验证
+
+需要 CMake 3.15+、Visual Studio 2019/2022 或 MSVC Build Tools，以及 Windows SDK 和 C++ 桌面开发组件。
 
 ```powershell
-cd codex-usage-tmplugin
+git clone https://github.com/whoyang233/codex-usage-trafficmonitor-plugin.git
+cd codex-usage-trafficmonitor-plugin
 cmake -B build -G "Visual Studio 17 2022" -A x64
 cmake --build build --config Release
-```
-
-若使用 2019 工具链，把 `-G "Visual Studio 17 2022"` 换成 `-G "Visual Studio 16 2019"`。
-产物为 `build/Release/CodexUsage.dll`。
-
-## 安装
-
-将 `CodexUsage.dll` 复制到 TrafficMonitor 主程序目录下的 `plugins\` 文件夹：
-
-```powershell
-# 常见路径，按实际安装位置调整
-Copy-Item .\build\Release\CodexUsage.dll `
-  "$env:LOCALAPPDATA\TrafficMonitor\plugins\CodexUsage.dll"
-```
-
-启动 TrafficMonitor，在右键菜单 →「其他功能」→「插件管理」中确认插件已加载。
-
-### 1.0.1 兼容更新
-
-旧版本把 `primary` 固定作为 5 小时额度、`secondary` 固定作为每周额度。部分 Pro 系列响应（已用本机 `prolite` 账户验证）只在 `primary` 返回每周窗口，导致每周额度错显在 5H 项，7D 项显示 `--%`。
-
-现在按响应中的实际时长归类，不根据套餐名称推测额度。若只有每周窗口，7D 显示每周剩余百分比，5H 保持 `--%`，悬停说明“5h 窗口: 未提供”。如旧服务端省略或返回空的窗口时长，则保留原有 `primary` / `secondary` 映射。
-
-多额度列表中优先选择 `codex`；列表为空、缺少 `codex` 或该项没有可用窗口时，回退到有效的旧版 `rateLimits`。其他模型的额度不会冒充 Codex 通用额度，未知窗口时长不会标成 5H / 7D，空值不会当作 0% 已用。账户元信息读取失败不再阻止额度读取，套餐信息也可从额度响应获取。
-
-退出 TrafficMonitor 后替换 `plugins\CodexUsage.dll`，再重新启动。升级前可保留旧 DLL 以便回滚。
-
-### 启用显示项
-
-1. 右键任务栏窗口 →「任务栏窗口设置」→「显示设置」
-2. 勾选 **Codex 5h限额** 与 **Codex 7d限额**
-3. （可选）在「文本颜色」里为两项设置颜色
-
-## 工作原理
-
-1. 插件加载时（`OnInitialize`）后台启动 `codex.exe app-server --stdio` 子进程，进程隐藏无窗口。
-2. 通过子进程 stdin/stdout 以换行分隔的 JSON-RPC 通信：
-   - `initialize` / `initialized` 握手
-   - `account/read` 获取账户类型与计划
-   - `account/rateLimits/read` 获取当前可用的限额窗口，按时长映射到 5h 与 7d 显示项
-3. 后台轮询线程每 60 秒刷新一次；进程意外退出会自动重启并重新握手。
-4. 主线程在 `DataRequired` 回调中读取缓存快照，更新显示文本与进度条。
-5. 插件**不读取、不保存、不输出** OAuth 令牌或 API Key，所有认证由已登录的 Codex 子进程处理。
-
-## 目录结构
-
-```
-codex-usage-tmplugin/
-├─ CMakeLists.txt
-├─ include/
-│  ├─ PluginInterface.h      # TrafficMonitor 插件接口（从官方仓库拷贝）
-│  └─ mini_json.hpp          # 单头 JSON 解析器
-└─ src/
-   ├─ CodexUsagePlugin.h
-   ├─ CodexUsageParser.h     # 额度选择与窗口归类
-   └─ CodexUsagePlugin.cpp   # 含 app-server 客户端、显示项、插件入口
-```
-
-## 已知限制
-
-- 仅 Windows（TrafficMonitor 本身为 Windows 软件）。
-- 依赖 Codex app-server 的 `account/rateLimits/read` 与 `account/read`；API Key 或 Bedrock 身份可能不支持。
-- 首次刷新前或服务端未提供该窗口时显示 `--%`；app-server 启动通常需要 1–3 秒。
-- 若 Codex 未登录，子进程握手会失败，显示项将保持 `--%` 并在 tooltip 提示错误。
-
-## 验证
-
-默认构建包含回归测试，覆盖每周窗口在 `primary`、窗口顺序变化、旧版无时长响应、空额度列表回退、多额度选择、空值和异常百分比，以及实际显示项更新。
-
-```powershell
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-可选的本机集成验证需要已登录的 Codex；会启动隐藏的 app-server，只读额度，检查显示文本和悬停提示，不消耗模型推理额度，输出仅包含套餐和剩余百分比：
+使用 Visual Studio 2019 时，将生成器改为 `Visual Studio 16 2019`。插件产物为 `build/Release/CodexUsage.dll`。仅构建插件时，可在配置命令中添加 `-DBUILD_TESTING=OFF`。
+
+回归测试覆盖额度格式兼容、自动布局与恢复、透明背景、竖向进度方向、0% / 100% 边界、灰阶像素、绘制边界，以及无色模式的保存和恢复。
+
+可选的本机集成验证需要已登录的 Codex，只读查询额度，不发起模型推理请求：
 
 ```powershell
 .\build\Release\CodexUsageTests.exe --live
 ```
 
-仅构建插件可在 CMake 配置时传入 `-DBUILD_TESTING=OFF`。
+生成离屏绘制预览，不访问账户：
 
-额度协议依据：[OpenAI 官方 app-server 文档](https://learn.chatgpt.com/docs/app-server)。
+```powershell
+.\build\Release\CodexUsageTests.exe --preview display-preview.bmp
+```
+
+本次发布已通过 Windows x64 编译、回归测试和本机 Pro Lite 额度读取验证；修正后的显示尚未在 TrafficMonitor 任务栏中完成安装验证。
+
+## 更新记录
+
+- **1.0.2**：合并为自动布局显示项；支持仅周额度时隐藏 5H、全高竖向细进度、透明背景、跟随宿主文字颜色、可保存的无色模式。
+- **1.0.1**：修复 Pro 系列响应中每周窗口位于 `primary` 时的额度错位问题，补充多额度列表回退及格式兼容。
+- **1.0.0**：首次发布，内置 app-server 额度读取与任务栏显示。

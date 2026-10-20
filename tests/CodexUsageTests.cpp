@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <iostream>
+#include <fstream>
+#include <filesystem>
 #include <stdexcept>
 
 namespace {
@@ -81,6 +83,196 @@ void CompatibilityTests() {
     CheckRemaining(Parse("{}"), -1, -1);
 }
 
+struct Surface {
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ oldBitmap = nullptr;
+    HFONT font = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+        DEFAULT_PITCH, L"Segoe UI");
+    HGDIOBJ oldFont = nullptr;
+    void* pixels = nullptr;
+    int width, height;
+    Surface(int w, int h) : width(w), height(h) {
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        Check(dc && bitmap && font, "offscreen drawing surface failed");
+        oldBitmap = SelectObject(dc, bitmap);
+        oldFont = SelectObject(dc, font);
+    }
+    ~Surface() {
+        SelectObject(dc, oldFont);
+        SelectObject(dc, oldBitmap);
+        DeleteObject(font);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+    }
+    void Clear(COLORREF color) {
+        RECT rect{0, 0, width, height};
+        HBRUSH brush = CreateSolidBrush(color);
+        FillRect(dc, &rect, brush);
+        DeleteObject(brush);
+    }
+};
+
+CodexUsageSnapshot WeeklySnapshot(const char* plan = "pro") {
+    return Parse(R"({"rateLimits":{"primary":{"usedPercent":50,"windowDurationMins":10080},"secondary":null}})", plan);
+}
+
+void DisplayTests() {
+    CodexAppServerClient client;
+    CodexUsageItem item(CodexUsageItem::Kind::Adaptive, client);
+    Check(std::wstring(item.GetItemId()) == L"codexUsage", "unstable adaptive item ID");
+    Check(item.IsDoubleLineExclusive() == 1, "adaptive item does not occupy full height");
+    for (const char* plan : {"pro", "prolite", "promax", "business", "enterprise"}) {
+        auto snapshot = WeeklySnapshot(plan);
+        Check(UseWeeklyOnlyLayout(snapshot), "eligible weekly-only account did not collapse");
+        item.UpdateFromSnapshot(snapshot);
+        Check(std::wstring(item.GetItemValueText()) == L"50%", "5h placeholder still shown");
+        Check(item.GetItemWidth() == 48, "weekly-only item did not shrink");
+    }
+    for (const char* plan : {"free", "plus", "go", "unknown", ""}) {
+        Check(!UseWeeklyOnlyLayout(WeeklySnapshot(plan)), "unknown or lower plan collapsed");
+    }
+    auto snapshot = WeeklySnapshot();
+    snapshot.valid = false;
+    Check(!UseWeeklyOnlyLayout(snapshot), "error response hid the 5h placeholder");
+    snapshot = WeeklySnapshot();
+    snapshot.hasPrimaryWindow = true;
+    Check(!UseWeeklyOnlyLayout(snapshot), "reported but unknown 5h window was hidden");
+    auto unknownFive = Parse(R"({"rateLimits":{"primary":{"usedPercent":null,"windowDurationMins":300},"secondary":{"usedPercent":50,"windowDurationMins":10080}}})");
+    Check(unknownFive.hasPrimaryWindow && !UseWeeklyOnlyLayout(unknownFive), "null 5h usage was mistaken for absent window");
+
+    item.UpdateFromSnapshot(WeeklySnapshot());
+    Surface surface(90, 70);
+    const COLORREF sentinel = RGB(17, 23, 29);
+    surface.Clear(sentinel);
+    const COLORREF originalText = RGB(11, 22, 33);
+    SetTextColor(surface.dc, originalText);
+    item.DrawItem(surface.dc, 10, 10, 48, 40, true);
+    Check(GetPixel(surface.dc, 55, 14) == RGB(0xF1, 0xC4, 0x0F), "vertical remaining fill does not start at top");
+    Check(GetPixel(surface.dc, 55, 45) == RGB(80, 80, 80), "vertical fill does not end at the expected fraction");
+    Check(GetPixel(surface.dc, 14, 14) == sentinel, "solid background still covers the host taskbar");
+    Check(GetTextColor(surface.dc) == originalText, "drawing modified host text color");
+    for (int y = 0; y < surface.height; ++y) {
+        for (int x = 0; x < surface.width; ++x) {
+            if (x < 10 || x >= 58 || y < 10 || y >= 50)
+                Check(GetPixel(surface.dc, x, y) == sentinel, "drawing escaped its assigned rectangle");
+        }
+    }
+    for (bool dark : {false, true}) {
+        surface.Clear(RGB(30, 30, 30));
+        item.SetMonochrome(true);
+        item.SetLabelTextColor(RGB(255, 0, 0));
+        item.SetValueTextColor(RGB(0, 255, 0));
+        item.DrawItem(surface.dc, 10, 10, 48, 40, dark);
+        for (int y = 10; y < 50; ++y) {
+            for (int x = 10; x < 58; ++x) {
+                const COLORREF pixel = GetPixel(surface.dc, x, y);
+                Check(GetRValue(pixel) == GetGValue(pixel) && GetGValue(pixel) == GetBValue(pixel), "monochrome drawing contains color");
+            }
+        }
+    }
+    item.SetLabelTextColor(RGB(255, 255, 255));
+    item.SetValueTextColor(RGB(255, 255, 255));
+    for (int remaining : {0, 100}) {
+        snapshot = WeeklySnapshot();
+        snapshot.weeklyRemaining = remaining;
+        item.UpdateFromSnapshot(snapshot);
+        surface.Clear(RGB(30, 30, 30));
+        item.DrawItem(surface.dc, 10, 10, 48, 40, true);
+        const COLORREF expected = remaining == 0 ? RGB(80, 80, 80) : RGB(200, 200, 200);
+        Check(GetPixel(surface.dc, 55, 14) == expected && GetPixel(surface.dc, 55, 45) == expected, "0/100% full-height rendering incorrect");
+    }
+    snapshot.primaryRemaining = 75;
+    snapshot.hasPrimaryWindow = true;
+    item.UpdateFromSnapshot(snapshot);
+    Check(item.GetItemWidth() == 74 && std::wstring(item.GetItemValueText()).find(L"5H: 75%") != std::wstring::npos, "5h row did not return when available");
+    item.UpdateFromSnapshot(CodexUsageSnapshot{});
+    Check(std::wstring(item.GetItemValueText()) == L"5H: --% 7D: --%", "account error retained old quota");
+    item.DrawItem(surface.dc, 5, 5, 1, 1, true);
+    item.DrawItem(surface.dc, 5, 5, 0, 0, true);
+    CodexUsagePlugin plugin;
+    Check(plugin.GetItem(0) != nullptr && plugin.GetItem(1) == nullptr, "obsolete display items still registered");
+    // Only generated test files are written; real TrafficMonitor settings are untouched.
+    const auto configDir = std::filesystem::current_path() /
+        (L"codex-display-test-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    Check(std::filesystem::create_directory(configDir), "temporary config directory failed");
+    const auto ini = configDir / L"codex_usage.ini";
+    plugin.OnExtenedInfo(ITMPlugin::EI_CONFIG_DIR, configDir.c_str());
+    Check(plugin.IsCommandChecked(1) == 0, "monochrome is not optional by default");
+    plugin.OnPluginCommand(1, nullptr, nullptr);
+    Check(plugin.IsCommandChecked(1) == 1, "monochrome menu state not updated");
+    Check(GetPrivateProfileIntW(L"settings", L"monochrome", -1, ini.c_str()) == 1, "monochrome setting not saved");
+    CodexUsagePlugin reloaded;
+    reloaded.OnExtenedInfo(ITMPlugin::EI_CONFIG_DIR, configDir.c_str());
+    Check(reloaded.IsCommandChecked(1) == 1, "monochrome setting not restored");
+    reloaded.OnPluginCommand(1, nullptr, nullptr);
+    Check(GetPrivateProfileIntW(L"settings", L"monochrome", -1, ini.c_str()) == 0, "monochrome setting not disabled");
+    Check(GetPrivateProfileIntW(L"settings", L"pollIntervalSec", -1, ini.c_str()) == 60, "display setting changed polling interval");
+    DeleteFileW(ini.c_str());
+    RemoveDirectoryW(configDir.c_str());
+
+}
+
+void SavePreview(const char* filename) {
+    Surface surface(620, 170);
+    surface.Clear(RGB(25, 25, 25));
+    SetBkMode(surface.dc, TRANSPARENT);
+    SetTextColor(surface.dc, RGB(255, 255, 255));
+    CodexAppServerClient client;
+    CodexUsageItem item(CodexUsageItem::Kind::Adaptive, client);
+    const wchar_t* titles[] = {L"5H + 7D", L"Weekly only", L"Monochrome", L"0%", L"100%"};
+    for (int i = 0; i < 5; ++i) {
+        auto snapshot = WeeklySnapshot();
+        snapshot.weeklyRemaining = i == 3 ? 0 : (i == 4 ? 100 : 50);
+        if (i == 0) {
+            snapshot.primaryRemaining = 85;
+            snapshot.primaryUsed = 15;
+            snapshot.hasPrimaryWindow = true;
+        }
+        item.SetMonochrome(i >= 2);
+        item.UpdateFromSnapshot(snapshot);
+        const int x = 16 + i * 120;
+        TextOutW(surface.dc, x, 18, titles[i], static_cast<int>(wcslen(titles[i])));
+        item.DrawItem(surface.dc, x + 8, 50, item.GetItemWidth(), 40, true);
+    }
+    const wchar_t* context[] = {L"↑: 37.0 KB/s", L"↓: 33.6 KB/s", L"CPU: 8 %", L"内存: 45 %"};
+    TextOutW(surface.dc, 16, 118, context[0], static_cast<int>(wcslen(context[0])));
+    TextOutW(surface.dc, 16, 138, context[1], static_cast<int>(wcslen(context[1])));
+    TextOutW(surface.dc, 126, 118, context[2], static_cast<int>(wcslen(context[2])));
+    TextOutW(surface.dc, 126, 138, context[3], static_cast<int>(wcslen(context[3])));
+    auto weekly = WeeklySnapshot();
+    weekly.weeklyRemaining = 94;
+    item.SetMonochrome(false);
+    item.UpdateFromSnapshot(weekly);
+    item.DrawItem(surface.dc, 232, 114, 48, 40, true);
+    GdiFlush();
+    // A bitmap file keeps this preview independent of extra image libraries.
+    BITMAPFILEHEADER header{};
+    header.bfType = 0x4D42;
+    header.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+    header.bfSize = header.bfOffBits + surface.width * surface.height * 4;
+    BITMAPINFOHEADER info{};
+    info.biSize = sizeof(info);
+    info.biWidth = surface.width;
+    info.biHeight = -surface.height;
+    info.biPlanes = 1;
+    info.biBitCount = 32;
+    info.biCompression = BI_RGB;
+    std::ofstream file(filename, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    file.write(reinterpret_cast<const char*>(&info), sizeof(info));
+    file.write(static_cast<const char*>(surface.pixels), surface.width * surface.height * 4);
+    Check(static_cast<bool>(file), "preview write failed");
+}
+
 int LiveTest() {
     auto& plugin = CodexUsagePlugin::Instance();
     auto& client = plugin.Client();
@@ -99,7 +291,7 @@ int LiveTest() {
                 Check(tooltip.find(L"5h \u7a97\u53e3: \u672a\u63d0\u4f9b") != std::wstring::npos, "missing unavailable 5h explanation");
             if (snapshot.weeklyRemaining >= 0) {
                 const auto text = std::to_wstring(snapshot.weeklyRemaining) + L"%";
-                Check(std::wstring(plugin.GetItem(1)->GetItemValueText()) == text, "incorrect live weekly item");
+                Check(std::wstring(plugin.GetItem(0)->GetItemValueText()).find(text) != std::wstring::npos, "incorrect live adaptive item");
                 Check(tooltip.find(L"7d \u5269\u4f59: " + text) != std::wstring::npos, "incorrect live weekly tooltip");
             }
             std::cout << "Live usage passed: plan=" << snapshot.planType
@@ -117,6 +309,8 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "--live") return LiveTest();
         CompatibilityTests();
+        DisplayTests();
+        if (argc == 3 && std::string(argv[1]) == "--preview") SavePreview(argv[2]);
         std::cout << "All quota parsing and display compatibility tests passed.\n";
         return 0;
     } catch (const std::exception& error) {

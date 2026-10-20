@@ -28,6 +28,7 @@ struct CodexUsageSnapshot {
 
     int resetCreditsAvailable = -1;
     bool hasCredits = false;
+    bool hasPrimaryWindow = false; // Includes a reported 5h window with unknown usage.
     std::string planType;
     std::string accountType;
 };
@@ -111,6 +112,14 @@ inline CodexUsageSnapshot ParseCodexUsageResponse(const mini_json::Value& accoun
     }
     const auto* limit = codex_usage_detail::SelectCodexLimit(usageResponse);
     if (limit) {
+        for (const char* slot : {"primary", "secondary"}) {
+            const auto* window = limit->find(slot);
+            if (!window || !window->is_object()) continue;
+            const auto* duration = window->find("windowDurationMins");
+            if ((duration && duration->is_number() && duration->num == 300) ||
+                ((!duration || duration->is_null()) && std::string(slot) == "primary"))
+                snapshot.hasPrimaryWindow = true;
+        }
         codex_usage_detail::ReadWindow(limit->find("primary"), 1, snapshot);
         codex_usage_detail::ReadWindow(limit->find("secondary"), 2, snapshot);
         if (const auto* plan = limit->find("planType")) {
@@ -131,4 +140,17 @@ inline CodexUsageSnapshot ParseCodexUsageResponse(const mini_json::Value& accoun
     snapshot.valid = snapshot.primaryUsed >= 0 || snapshot.weeklyUsed >= 0;
     if (!snapshot.valid) snapshot.lastError = "no Codex 5h/7d usage windows available";
     return snapshot;
+}
+
+// Only a successful weekly-only response can collapse the 5h row.
+// Authentication/network failures and unknown plans keep both placeholders.
+inline bool UseWeeklyOnlyLayout(const CodexUsageSnapshot& snapshot) {
+    if (!snapshot.valid || snapshot.primaryRemaining >= 0 ||
+        snapshot.hasPrimaryWindow || snapshot.weeklyRemaining < 0) return false;
+    const auto& plan = snapshot.planType;
+    return plan == "pro" || plan == "prolite" || plan == "promax" ||
+        plan == "team" || plan == "business" || plan == "self_serve_business_prolite" ||
+        plan == "self_serve_business_usage_based" || plan == "enterprise" ||
+        plan == "ent26" || plan == "enterprise_cbp_automation" ||
+        plan == "enterprise_cbp_usage_based" || plan == "edu_pro";
 }

@@ -274,6 +274,7 @@ HICON CreateChatGPTIcon(int size, HBITMAP* outBmp) {
 // ---------------------------------------------------------------------------
 struct SettingsDialogState {
     int pollIntervalSec;
+    bool monochrome;
 };
 
 template <typename T>
@@ -300,11 +301,11 @@ static std::vector<BYTE> BuildSettingsDlgTemplate() {
     DlgWrite(t, static_cast<DWORD>(WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU |
                                    DS_MODALFRAME | DS_CENTER));
     DlgWrite(t, static_cast<DWORD>(0));          // dwExtendedStyle
-    DlgWrite(t, static_cast<WORD>(4));           // cdit = 4 controls
+    DlgWrite(t, static_cast<WORD>(5));           // cdit = 5 controls
     DlgWrite(t, static_cast<WORD>(0));           // x
     DlgWrite(t, static_cast<WORD>(0));           // y
     DlgWrite(t, static_cast<WORD>(180));         // cx
-    DlgWrite(t, static_cast<WORD>(78));          // cy
+    DlgWrite(t, static_cast<WORD>(98));          // cy
     DlgWriteStr(t, L"");                          // menu = none
     DlgWriteStr(t, L"");                          // class = default
     DlgWriteStr(t, L"Codex \u7528\u91cf\u8bbe\u7f6e"); // title
@@ -336,12 +337,25 @@ static std::vector<BYTE> BuildSettingsDlgTemplate() {
     DlgWriteStr(t, L"");                          // title (empty)
     DlgWrite(t, static_cast<WORD>(0));           // extraCount
 
+    // --- Monochrome checkbox ---
+    DlgAlign(t, 4);
+    DlgWrite(t, static_cast<DWORD>(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX));
+    DlgWrite(t, static_cast<DWORD>(0));
+    DlgWrite(t, static_cast<WORD>(10));
+    DlgWrite(t, static_cast<WORD>(50));
+    DlgWrite(t, static_cast<WORD>(160));
+    DlgWrite(t, static_cast<WORD>(12));
+    DlgWrite(t, static_cast<WORD>(1002));
+    DlgWriteClass(t, 0x0080);
+    DlgWriteStr(t, L"无色模式（黑白灰）");
+    DlgWrite(t, static_cast<WORD>(0));
+
     // --- OK button ---
     DlgAlign(t, 4);
     DlgWrite(t, static_cast<DWORD>(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON));
     DlgWrite(t, static_cast<DWORD>(0));
     DlgWrite(t, static_cast<WORD>(80));
-    DlgWrite(t, static_cast<WORD>(52));
+    DlgWrite(t, static_cast<WORD>(74));
     DlgWrite(t, static_cast<WORD>(42));
     DlgWrite(t, static_cast<WORD>(14));
     DlgWrite(t, static_cast<WORD>(IDOK));
@@ -354,7 +368,7 @@ static std::vector<BYTE> BuildSettingsDlgTemplate() {
     DlgWrite(t, static_cast<DWORD>(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON));
     DlgWrite(t, static_cast<DWORD>(0));
     DlgWrite(t, static_cast<WORD>(128));
-    DlgWrite(t, static_cast<WORD>(52));
+    DlgWrite(t, static_cast<WORD>(74));
     DlgWrite(t, static_cast<WORD>(42));
     DlgWrite(t, static_cast<WORD>(14));
     DlgWrite(t, static_cast<WORD>(IDCANCEL));
@@ -375,6 +389,7 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM l
             wchar_t buf[16];
             swprintf_s(buf, L"%d", st->pollIntervalSec);
             SetDlgItemTextW(hDlg, 1001, buf);
+            CheckDlgButton(hDlg, 1002, st->monochrome ? BST_CHECKED : BST_UNCHECKED);
             return TRUE;
         }
         case WM_COMMAND:
@@ -385,6 +400,7 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM l
                 if (v < 15) v = 15;
                 if (v > 3600) v = 3600;
                 st->pollIntervalSec = v;
+                st->monochrome = IsDlgButtonChecked(hDlg, 1002) == BST_CHECKED;
                 EndDialog(hDlg, IDOK);
                 return TRUE;
             } else if (LOWORD(wp) == IDCANCEL) {
@@ -685,7 +701,7 @@ void CodexAppServerClient::PollLoop() {
         mini_json::Value res; std::string err;
         if (!Request("initialize",
                      "{\"clientInfo\":{\"name\":\"codex_usage_tmplugin\","
-                     "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.1\"}}",
+                     "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.2\"}}",
                      res, err, 15000)) {
             std::lock_guard<std::mutex> sl(m_snapshotMutex);
             m_snapshot.valid = false;
@@ -720,7 +736,7 @@ void CodexAppServerClient::PollLoop() {
                 mini_json::Value res; std::string err;
                 if (Request("initialize",
                              "{\"clientInfo\":{\"name\":\"codex_usage_tmplugin\","
-                             "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.1\"}}",
+                             "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.2\"}}",
                              res, err, 15000)) {
                     SendNotify("initialized", "{}");
                     m_initialized.store(true);
@@ -779,7 +795,10 @@ bool CodexAppServerClient::GetSnapshot(CodexUsageSnapshot& out) {
 // ===========================================================================
 CodexUsageItem::CodexUsageItem(Kind kind, CodexAppServerClient& client)
     : m_kind(kind), m_client(client) {
-    if (kind == Kind::Primary5h) {
+    if (kind == Kind::Adaptive) {
+        m_label = L"Codex:";
+        m_value = L"5H: --% 7D: --%";
+    } else if (kind == Kind::Primary5h) {
         m_label = L"5H:";
         m_value = L"--%";
     } else {
@@ -789,10 +808,12 @@ CodexUsageItem::CodexUsageItem(Kind kind, CodexAppServerClient& client)
 }
 
 const wchar_t* CodexUsageItem::GetItemName() const {
+    if (m_kind == Kind::Adaptive) return L"Codex 额度";
     return (m_kind == Kind::Primary5h) ? L"Codex 5h\u9650\u989d" : L"Codex 7d\u9650\u989d";
 }
 
 const wchar_t* CodexUsageItem::GetItemId() const {
+    if (m_kind == Kind::Adaptive) return L"codexUsage";
     return (m_kind == Kind::Primary5h) ? L"codex5hLimitRem" : L"codex7dLimitRem";
 }
 
@@ -829,6 +850,17 @@ int CodexUsageItem::OnMouseEvent(MouseEventType type, int x, int y, void* hWnd, 
 void CodexUsageItem::UpdateFromSnapshot(const CodexUsageSnapshot& snap) {
     m_graphUsed = -1;
     m_remaining = -1;
+    m_snapshot = snap;
+    m_weeklyOnly = UseWeeklyOnlyLayout(snap);
+    if (m_kind == Kind::Adaptive) {
+        const auto value = [](int remaining) {
+            return remaining < 0 ? std::wstring(L"--%") : std::to_wstring(remaining) + L"%";
+        };
+        m_label = m_weeklyOnly ? L"7D:" : L"Codex:";
+        m_value = m_weeklyOnly ? value(snap.weeklyRemaining) :
+            L"5H: " + value(snap.primaryRemaining) + L" 7D: " + value(snap.weeklyRemaining);
+        return;
+    }
     if (m_kind == Kind::Primary5h) {
         if (snap.primaryRemaining >= 0) {
             wchar_t buf[16];
@@ -853,170 +885,136 @@ void CodexUsageItem::UpdateFromSnapshot(const CodexUsageSnapshot& snap) {
 }
 
 // ---------------------------------------------------------------------------
-// Custom draw: a horizontal progress bar showing remaining percent, colored
-// by threshold (green >=80, yellow 30..79, red <30), plus the numeric label.
+// Custom draw: transparent host-colored text with a thin quota indicator.
+// Weekly-only layout stacks the text and fills its indicator top to bottom.
 // ---------------------------------------------------------------------------
 bool CodexUsageItem::IsCustomDraw() const {
     return true;
 }
 
-// Fixed bar pixel width (at 96 DPI) so the bar never changes size when
-// the numeric value changes between e.g. "5%" and "100%".
-static const int kBarWidth = 48;
+int CodexUsageItem::IsDoubleLineExclusive() const {
+    return m_kind == Kind::Adaptive ? 1 : 0;
+}
 
 int CodexUsageItem::GetItemWidth() const {
-    // "5H:" label ~22px + 4 gap + bar 48 = 74
-    return 74;
+    return m_kind == Kind::Adaptive && m_weeklyOnly ? 48 : 74;
 }
 
 int CodexUsageItem::GetItemWidthEx(void* hDC) const {
     HDC dc = static_cast<HDC>(hDC);
     if (!dc) return GetItemWidth();
-    SIZE labelSz{};
-    GetTextExtentPoint32W(dc, m_label.c_str(), static_cast<int>(m_label.size()), &labelSz);
-    int labelW = (labelSz.cx > 0) ? labelSz.cx : 22;
-    return labelW + 4 + kBarWidth;
+    const int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+    const int gap = max(1, MulDiv(4, dpi, 96));
+    SIZE label{}, value{};
+    GetTextExtentPoint32W(dc, L"7D:", 3, &label);
+    GetTextExtentPoint32W(dc, L"100%", 4, &value);
+    if (m_kind == Kind::Adaptive && m_weeklyOnly)
+        return max<int>(MulDiv(48, dpi, 96), max(label.cx, value.cx) + gap * 2);
+    return label.cx + gap + max<int>(MulDiv(48, dpi, 96), value.cx + gap);
 }
 
 void CodexUsageItem::DrawItem(void* hDC, int x, int y, int w, int h, bool dark_mode) {
     HDC dc = static_cast<HDC>(hDC);
-    if (!dc) return;
-
-    int savedDC = SaveDC(dc);
-    HFONT oldFont = static_cast<HFONT>(SelectObject(dc, GetCurrentObject(dc, OBJ_FONT)));
-
-    // ---- Measure label text ----
-    SIZE labelSz{};
-    GetTextExtentPoint32W(dc, m_label.c_str(), static_cast<int>(m_label.size()), &labelSz);
-    int labelW = (labelSz.cx > 0) ? labelSz.cx : 22;
-    int textH = labelSz.cy;
-    int labelY = y + (h - textH) / 2;
-
-    // ---- Bar geometry ----
-    int barX = x + labelW + 4;
-    int barMaxW = kBarWidth;
-    if (barX + barMaxW > x + w) barMaxW = (x + w) - barX;
-    if (barMaxW < 16) barMaxW = 16;
-
-    int barH = h - 2;
-    if (barH < 14) barH = 14;
-    if (barH > 16) barH = 16;
-    int barY = y + (h - barH) / 2;
-    int radius = 3;  // slight corner rounding
-
-    // ---- Colors ----
-    COLORREF remainColor, remainTextColor, usedColor, usedTextColor;
-
-    if (dark_mode) {
-        usedColor = RGB(70, 70, 72);
-        usedTextColor = RGB(170, 170, 170);
-    } else {
-        usedColor = RGB(205, 205, 208);
-        usedTextColor = RGB(95, 95, 95);
+    if (!dc || w <= 0 || h <= 0) return;
+    if (m_kind == Kind::Adaptive) {
+        auto draw = [&](Kind kind, int rowY, int rowH, bool stacked) {
+            CodexUsageItem row(kind, m_client);
+            row.UpdateFromSnapshot(m_snapshot);
+            row.SetMonochrome(m_monochrome);
+            row.SetLabelTextColor(m_labelTextColor);
+            row.SetValueTextColor(m_valueTextColor);
+            row.m_stacked = stacked;
+            row.DrawItem(dc, x, rowY, w, rowH, dark_mode);
+        };
+        if (m_weeklyOnly) {
+            draw(Kind::Weekly7d, y, h, true);
+        } else {
+            draw(Kind::Primary5h, y, h / 2, false);
+            draw(Kind::Weekly7d, y + h / 2, h - h / 2, false);
+        }
+        return;
     }
 
-    if (m_remaining >= 80) {
-        remainColor = RGB(0x2E, 0xC4, 0x6A);
-        remainTextColor = RGB(0xFF, 0xFF, 0xFF);
-    } else if (m_remaining >= 30) {
-        remainColor = RGB(0xF1, 0xC4, 0x0F);
-        remainTextColor = RGB(0x33, 0x33, 0x33);
-    } else if (m_remaining >= 0) {
-        remainColor = RGB(0xE5, 0x3E, 0x3E);
-        remainTextColor = RGB(0xFF, 0xFF, 0xFF);
-    } else {
-        remainColor = dark_mode ? RGB(80, 80, 80) : RGB(180, 180, 180);
-        remainTextColor = dark_mode ? RGB(160, 160, 160) : RGB(120, 120, 120);
+    const int saved = SaveDC(dc);
+    if (!saved) return;
+    IntersectClipRect(dc, x, y, x + w, y + h);
+    // ClearType introduces colored subpixels even with gray text colors.
+    HFONT grayFont = nullptr;
+    if (m_monochrome) {
+        LOGFONTW font{};
+        if (GetObjectW(GetCurrentObject(dc, OBJ_FONT), sizeof(font), &font)) {
+            font.lfQuality = ANTIALIASED_QUALITY;
+            grayFont = CreateFontIndirectW(&font);
+            if (grayFont) SelectObject(dc, grayFont);
+        }
+    }
+    const int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+    const auto scale = [dpi](int value) { return max(1, MulDiv(value, dpi, 96)); };
+    SIZE label{};
+    GetTextExtentPoint32W(dc, m_label.c_str(), static_cast<int>(m_label.size()), &label);
+    const int labelWidth = label.cx;
+    const int labelHeight = label.cy;
+    const int inset = scale(1);
+    const int barX = m_stacked ? x + w - inset - scale(2) : x + labelWidth + scale(4);
+    const int barY = m_stacked ? y + inset : y + h - scale(1);
+    const int barW = m_stacked ? scale(2) : min(scale(48), x + w - barX);
+    const int barH = m_stacked ? h - 2 * inset : scale(1);
+    if (barW <= 0 || barH <= 0) {
+        RestoreDC(dc, saved);
+        if (grayFont) DeleteObject(grayFont);
+        return;
     }
 
-    // ---- Compute remaining fill width ----
-    int remainW = 0;
-    if (m_remaining >= 0) {
-        remainW = barMaxW * m_remaining / 100;
-        if (remainW > barMaxW) remainW = barMaxW;
-        if (remainW < 0) remainW = 0;
-    }
-    int remainX = barX + barMaxW - remainW;
-
-    // ================================================================
-    // GDI+ anti-aliased bar drawing
-    // ================================================================
-    using namespace Gdiplus;
-    Graphics graphics(dc);
-    graphics.SetSmoothingMode(SmoothingModeAntiAlias);
-    graphics.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-
-    auto toColor = [](COLORREF c) -> Color {
-        return Color(255, GetRValue(c), GetGValue(c), GetBValue(c));
+    const auto neutral = [](COLORREF color) {
+        const int gray = (GetRValue(color) * 299 + GetGValue(color) * 587 + GetBValue(color) * 114) / 1000;
+        return RGB(gray, gray, gray);
     };
-
-    // Build the pill path once.
-    GraphicsPath pillPath;
-    MakeRoundRectPath(pillPath, barX, barY, barMaxW, barH, radius);
-
-    // 1. Fill the entire pill with the "used" (consumed) color.
-    SolidBrush usedBrush(toColor(usedColor));
-    graphics.FillPath(&usedBrush, &pillPath);
-
-    // 2. Fill the remaining portion (right side), clipped to the pill.
-    if (remainW > 0) {
-        graphics.SetClip(&pillPath);
-        SolidBrush remainBrush(toColor(remainColor));
-        Rect remainRect(remainX, barY, remainW + 1, barH);
-        graphics.FillRectangle(&remainBrush, remainRect);
-        graphics.ResetClip();
+    const COLORREF labelColor = m_monochrome ? neutral(m_labelTextColor) : m_labelTextColor;
+    const COLORREF valueColor = m_monochrome ? neutral(m_valueTextColor) : m_valueTextColor;
+    const COLORREF trackColor = dark_mode ? RGB(80, 80, 80) : RGB(185, 185, 185);
+    COLORREF remainingColor = dark_mode ? RGB(200, 200, 200) : RGB(80, 80, 80);
+    if (!m_monochrome && m_remaining >= 0) {
+        remainingColor = m_remaining >= 80 ? RGB(0x2E, 0xC4, 0x6A) :
+            (m_remaining >= 30 ? RGB(0xF1, 0xC4, 0x0F) : RGB(0xE5, 0x3E, 0x3E));
     }
 
-    // 3. Draw the pill outline (anti-aliased).
-    Color outlineColor = dark_mode ? Color(255, 35, 35, 35) : Color(255, 165, 165, 165);
-    Pen outlinePen(outlineColor, 1.0f);
-    graphics.DrawPath(&outlinePen, &pillPath);
+    // Keep the host background visible beneath both lines of text.
+    // Only the thin indicator receives a fill; there is no card or outline.
+    RECT track{barX, barY, barX + barW, barY + barH};
+    HBRUSH trackBrush = CreateSolidBrush(trackColor);
+    FillRect(dc, &track, trackBrush);
+    DeleteObject(trackBrush);
+    const int fillW = m_stacked ? barW : barW * max(0, m_remaining) / 100;
+    const int fillH = m_stacked ? barH * max(0, m_remaining) / 100 : barH;
+    if (m_remaining >= 0 && fillW > 0 && fillH > 0) {
+        RECT fill{m_stacked ? barX : barX + barW - fillW, barY, barX + barW, barY + fillH};
+        HBRUSH fillBrush = CreateSolidBrush(remainingColor);
+        FillRect(dc, &fill, fillBrush);
+        DeleteObject(fillBrush);
+    }
 
-    // ================================================================
-    // Draw text (label + percentage) using GDI for crisp font rendering
-    // ================================================================
-    COLORREF labelColor = dark_mode ? RGB(210, 210, 210) : RGB(80, 80, 80);
     SetBkMode(dc, TRANSPARENT);
+    const std::wstring value = m_remaining >= 0 ? m_value : L"--%";
+    SIZE valueSize{};
+    GetTextExtentPoint32W(dc, value.c_str(), static_cast<int>(value.size()), &valueSize);
+    const int contentWidth = m_stacked ? max(0, barX - x - scale(3)) : barW;
+    const int valueX = m_stacked ? x + (contentWidth - valueSize.cx) / 2 : barX + (barW - valueSize.cx) / 2;
+    const int valueY = m_stacked ? y + h / 2 + (h - h / 2 - valueSize.cy) / 2 : y + (h - valueSize.cy) / 2;
+    SetTextColor(dc, valueColor);
+    TextOutW(dc, valueX, valueY, value.c_str(), static_cast<int>(value.size()));
+    const int labelX = m_stacked ? x + (contentWidth - labelWidth) / 2 : x;
+    const int labelY = m_stacked ? y + (h / 2 - labelHeight) / 2 : y + (h - labelHeight) / 2;
     SetTextColor(dc, labelColor);
-    TextOutW(dc, x, labelY, m_label.c_str(), static_cast<int>(m_label.size()));
-
-    // Percentage text centered on the bar.
-    std::wstring valStr = (m_remaining >= 0) ? m_value : L"--%";
-    SIZE valSz{};
-    GetTextExtentPoint32W(dc, valStr.c_str(), static_cast<int>(valStr.size()), &valSz);
-    int valX = barX + (barMaxW - valSz.cx) / 2;
-    int valY = barY + (barH - valSz.cy) / 2;
-    int textCenterX = remainX;  // boundary between used and remaining
-
-    // Right half text (on remaining color).
-    if (remainW > 0) {
-        HRGN rgnRight = CreateRectRgn(textCenterX, barY, barX + barMaxW + 1, barY + barH + 1);
-        SelectClipRgn(dc, rgnRight);
-        SetTextColor(dc, remainTextColor);
-        TextOutW(dc, valX, valY, valStr.c_str(), static_cast<int>(valStr.size()));
-        SelectClipRgn(dc, nullptr);
-        DeleteObject(rgnRight);
-    }
-    // Left half text (on used color).
-    if (remainW < barMaxW) {
-        HRGN rgnLeft = CreateRectRgn(barX, barY, textCenterX, barY + barH + 1);
-        SelectClipRgn(dc, rgnLeft);
-        SetTextColor(dc, usedTextColor);
-        TextOutW(dc, valX, valY, valStr.c_str(), static_cast<int>(valStr.size()));
-        SelectClipRgn(dc, nullptr);
-        DeleteObject(rgnLeft);
-    }
-
-    SelectObject(dc, oldFont);
-    RestoreDC(dc, savedDC);
+    TextOutW(dc, labelX, labelY, m_label.c_str(), static_cast<int>(m_label.size()));
+    RestoreDC(dc, saved);
+    if (grayFont) DeleteObject(grayFont);
 }
 
 // ===========================================================================
 // CodexUsagePlugin
 // ===========================================================================
 CodexUsagePlugin::CodexUsagePlugin()
-    : m_primaryItem(CodexUsageItem::Kind::Primary5h, m_client),
-      m_weeklyItem(CodexUsageItem::Kind::Weekly7d, m_client) {}
+    : m_usageItem(CodexUsageItem::Kind::Adaptive, m_client) {}
 
 CodexUsagePlugin& CodexUsagePlugin::Instance() {
     static CodexUsagePlugin instance;
@@ -1025,8 +1023,7 @@ CodexUsagePlugin& CodexUsagePlugin::Instance() {
 
 IPluginItem* CodexUsagePlugin::GetItem(int index) {
     switch (index) {
-        case 0: return &m_primaryItem;
-        case 1: return &m_weeklyItem;
+        case 0: return &m_usageItem;
         default: return nullptr;
     }
 }
@@ -1039,8 +1036,7 @@ void CodexUsagePlugin::DataRequired() {
     // Called on the main thread every poll cycle; cheaply copy cached values.
     CodexUsageSnapshot snap;
     m_client.GetSnapshot(snap);
-    m_primaryItem.UpdateFromSnapshot(snap);
-    m_weeklyItem.UpdateFromSnapshot(snap);
+    m_usageItem.UpdateFromSnapshot(snap);
 
     // Refresh tooltip text.
     if (snap.valid) {
@@ -1075,7 +1071,7 @@ const wchar_t* CodexUsagePlugin::GetInfo(PluginInfoIndex index) {
         case TMI_DESCRIPTION: return L"\u663e\u793a Codex 5\u5c0f\u65f6/\u6bcf\u5468\u9650\u989d\u5269\u4f59\u767e\u5206\u6bd4";
         case TMI_AUTHOR:      return L"whoyang233";
         case TMI_COPYRIGHT:   return L"MIT";
-        case TMI_VERSION:     return L"1.0.1";
+        case TMI_VERSION:     return L"1.0.2";
         case TMI_URL:         return L"https://github.com/zhongyang219/TrafficMonitor";
         default:              return L"";
     }
@@ -1091,7 +1087,14 @@ void CodexUsagePlugin::OnInitialize(ITrafficMonitor* pApp) {
 }
 
 void CodexUsagePlugin::OnExtenedInfo(ExtendedInfoIndex index, const wchar_t* data) {
-    if (index == EI_CONFIG_DIR && data) {
+    if ((index == EI_LABEL_TEXT_COLOR || index == EI_VALUE_TEXT_COLOR) && data) {
+        wchar_t* end = nullptr;
+        const unsigned long color = wcstoul(data, &end, 10);
+        if (end != data && *end == L'\0' && color <= 0xFFFFFF) {
+            if (index == EI_LABEL_TEXT_COLOR) m_usageItem.SetLabelTextColor(static_cast<COLORREF>(color));
+            else m_usageItem.SetValueTextColor(static_cast<COLORREF>(color));
+        }
+    } else if (index == EI_CONFIG_DIR && data) {
         LoadConfig(std::wstring(data));
     }
 }
@@ -1105,6 +1108,8 @@ void CodexUsagePlugin::LoadConfig(const std::wstring& configDir) {
     int v = GetPrivateProfileIntW(L"settings", L"pollIntervalSec", 60, ini.c_str());
     if (v < 15) v = 15;
     if (v > 3600) v = 3600;
+    m_monochrome = GetPrivateProfileIntW(L"settings", L"monochrome", 0, ini.c_str()) != 0;
+    m_usageItem.SetMonochrome(m_monochrome);
     m_pollIntervalSec = v;
     m_pollIntervalMs.store(v * 1000);
     m_client.SetPollIntervalMs(v * 1000);
@@ -1118,27 +1123,38 @@ void CodexUsagePlugin::SaveConfig() const {
     wchar_t buf[16];
     swprintf_s(buf, L"%d", m_pollIntervalSec);
     WritePrivateProfileStringW(L"settings", L"pollIntervalSec", buf, ini.c_str());
+    WritePrivateProfileStringW(L"settings", L"monochrome", m_monochrome ? L"1" : L"0", ini.c_str());
 }
 
 int CodexUsagePlugin::GetCommandCount() {
-    return 1;
+    return 2;
 }
 
 const wchar_t* CodexUsagePlugin::GetCommandName(int command_index) {
     if (command_index == 0) return L"\u7acb\u5373\u5237\u65b0 Codex \u7528\u91cf";
+    if (command_index == 1) return L"无色模式（黑白灰）";
     return nullptr;
 }
 
 void CodexUsagePlugin::OnPluginCommand(int command_index, void* hWnd, void* para) {
     if (command_index == 0) {
         m_client.TriggerRefresh();
+    } else if (command_index == 1) {
+        m_monochrome = !m_monochrome;
+        m_usageItem.SetMonochrome(m_monochrome);
+        SaveConfig();
     }
     (void)hWnd; (void)para;
+}
+
+int CodexUsagePlugin::IsCommandChecked(int command_index) {
+    return command_index == 1 && m_monochrome;
 }
 
 ITMPlugin::OptionReturn CodexUsagePlugin::ShowOptionsDialog(void* hParent) {
     SettingsDialogState st;
     st.pollIntervalSec = m_pollIntervalSec;
+    st.monochrome = m_monochrome;
     std::vector<BYTE> tpl = BuildSettingsDlgTemplate();
     INT_PTR ret = DialogBoxIndirectParamW(
         static_cast<HINSTANCE>(g_hModule),
@@ -1146,7 +1162,9 @@ ITMPlugin::OptionReturn CodexUsagePlugin::ShowOptionsDialog(void* hParent) {
         static_cast<HWND>(hParent),
         SettingsDlgProc,
         reinterpret_cast<LPARAM>(&st));
-    if (ret == IDOK && st.pollIntervalSec != m_pollIntervalSec) {
+    if (ret == IDOK && (st.pollIntervalSec != m_pollIntervalSec || st.monochrome != m_monochrome)) {
+        m_monochrome = st.monochrome;
+        m_usageItem.SetMonochrome(m_monochrome);
         m_pollIntervalSec = st.pollIntervalSec;
         m_pollIntervalMs.store(st.pollIntervalSec * 1000);
         m_client.SetPollIntervalMs(st.pollIntervalSec * 1000);

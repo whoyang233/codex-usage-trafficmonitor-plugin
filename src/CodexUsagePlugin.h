@@ -108,7 +108,7 @@ private:
 // ---------------------------------------------------------------------------
 class CodexUsageItem : public IPluginItem {
 public:
-    enum class Kind { Primary5h, Weekly7d };
+    enum class Kind { Primary5h, Weekly7d, Adaptive };
 
     CodexUsageItem(Kind kind, CodexAppServerClient& client);
 
@@ -121,6 +121,10 @@ public:
     int GetItemWidth() const override;
     int GetItemWidthEx(void* hDC) const override;
     void DrawItem(void* hDC, int x, int y, int w, int h, bool dark_mode) override;
+    int IsDoubleLineExclusive() const override;
+    void SetMonochrome(bool enabled) { m_monochrome = enabled; }
+    void SetLabelTextColor(COLORREF color) { m_labelTextColor = color; }
+    void SetValueTextColor(COLORREF color) { m_valueTextColor = color; }
     int IsDrawResourceUsageGraph() const override;
     float GetResourceUsageGraphValue() const override;
     int OnMouseEvent(MouseEventType type, int x, int y, void* hWnd, int flag) override;
@@ -129,6 +133,12 @@ public:
     void UpdateFromSnapshot(const CodexUsageSnapshot& snap);
 
 private:
+    bool m_monochrome = false;
+    bool m_stacked = false;
+    bool m_weeklyOnly = false;
+    COLORREF m_labelTextColor = RGB(255, 255, 255);
+    COLORREF m_valueTextColor = RGB(255, 255, 255);
+    CodexUsageSnapshot m_snapshot;
     Kind m_kind;
     CodexAppServerClient& m_client;
     std::wstring m_label;
@@ -154,6 +164,7 @@ public:
     void OnExtenedInfo(ExtendedInfoIndex index, const wchar_t* data) override;
     OptionReturn ShowOptionsDialog(void* hParent) override;
     int GetCommandCount() override;
+    int IsCommandChecked(int command_index) override;
     const wchar_t* GetCommandName(int command_index) override;
     void* GetCommandIcon(int command_index) override;
     void OnPluginCommand(int command_index, void* hWnd, void* para) override;
@@ -168,14 +179,14 @@ private:
     void SaveConfig() const;
 
     CodexAppServerClient m_client;
-    CodexUsageItem m_primaryItem;
-    CodexUsageItem m_weeklyItem;
+    CodexUsageItem m_usageItem;
     ITrafficMonitor* m_app = nullptr;
     std::wstring m_tooltip;
     void* m_icon = nullptr;       // HICON, programmatic ChatGPT mark
     void* m_iconBmp = nullptr;   // HBITMAP backing the icon
 
     // User-configurable settings (persisted to ini).
+    bool m_monochrome = false;
     int m_pollIntervalSec = 60;          // 15..3600
     std::wstring m_configDir;
     std::atomic<int> m_pollIntervalMs{60 * 1000};
