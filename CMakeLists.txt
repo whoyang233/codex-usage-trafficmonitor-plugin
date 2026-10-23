@@ -10,6 +10,7 @@ add_library(CodexUsageTMPlugin SHARED
     src/CodexUsagePlugin.cpp
     src/CodexUsagePlugin.h
     src/CodexUsageParser.h
+    src/CodexUsageCache.h
     include/PluginInterface.h
     include/mini_json.hpp
     res/icon.rc

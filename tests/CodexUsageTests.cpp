@@ -125,6 +125,89 @@ CodexUsageSnapshot WeeklySnapshot(const char* plan = "pro") {
     return Parse(R"({"rateLimits":{"primary":{"usedPercent":50,"windowDurationMins":10080},"secondary":null}})", plan);
 }
 
+void UsageCacheTests() {
+    CodexUsageSnapshotCache cache;
+    CodexUsageSnapshot timeout;
+    timeout.lastError = "rateLimits/read: timeout";
+    cache.Update(timeout);
+    Check(!cache.Snapshot().valid && cache.Snapshot().weeklyRemaining == -1,
+          "empty cache invented a successful quota");
+    Check(cache.Snapshot().lastError == timeout.lastError, "initial failure has no error");
+
+    auto good = WeeklySnapshot("prolite");
+    good.weeklyResetsAtLocal = "10-30 12:00";
+    good.resetCreditsAvailable = 2;
+    good.hasCredits = true;
+    cache.Update(good);
+    cache.Update(timeout);
+    const auto& retained = cache.Snapshot();
+    Check(retained.valid && retained.weeklyRemaining == good.weeklyRemaining &&
+          retained.weeklyUsed == good.weeklyUsed && retained.primaryRemaining == -1,
+          "first timeout replaced the last successful usage");
+    Check(retained.planType == good.planType && retained.accountType == good.accountType &&
+          retained.weeklyWindowMins == good.weeklyWindowMins &&
+          retained.weeklyResetsAtLocal == good.weeklyResetsAtLocal &&
+          retained.resetCreditsAvailable == 2 && retained.hasCredits && retained.lastError.empty(),
+          "first timeout changed tooltip or metadata");
+    CodexAppServerClient client;
+    CodexUsageItem item(CodexUsageItem::Kind::Adaptive, client);
+    for (int redraw = 0; redraw < 20; ++redraw) {
+        item.UpdateFromSnapshot(cache.Snapshot());
+        Check(std::wstring(item.GetItemValueText()) == L"50%" && item.GetItemWidth() == 48,
+              "redrawing cached usage changed the weekly-only display");
+    }
+
+    // A different failure category still belongs to the same failure streak.
+    const auto empty = Parse("{}");
+    cache.Update(empty);
+    Check(!cache.Snapshot().valid && cache.Snapshot().weeklyRemaining == -1 &&
+          cache.Snapshot().primaryRemaining == -1 && cache.Snapshot().weeklyUsed == -1 &&
+          cache.Snapshot().primaryUsed == -1, "second failure did not clear percentages");
+    Check(cache.Snapshot().planType.empty() && cache.Snapshot().weeklyResetsAtLocal.empty() &&
+          cache.Snapshot().resetCreditsAvailable == -1 && !cache.Snapshot().hasCredits,
+          "second failure retained old tooltip metadata");
+    Check(cache.Snapshot().lastError == empty.lastError, "second failure did not expose latest error");
+    item.UpdateFromSnapshot(cache.Snapshot());
+    Check(std::wstring(item.GetItemValueText()) == L"5H: --% 7D: --%",
+          "cleared cache still draws the old quota");
+    cache.Update(timeout);
+    Check(!cache.Snapshot().valid && cache.Snapshot().weeklyRemaining == -1,
+          "later failures resurrected stale quota");
+
+    // Success between failures breaks the streak and replaces the old result.
+    cache.Update(good);
+    cache.Update(empty);
+    good.weeklyRemaining = 80;
+    good.weeklyUsed = 20;
+    cache.Update(good);
+    cache.Update(timeout);
+    Check(cache.Snapshot().valid && cache.Snapshot().weeklyRemaining == 80,
+          "success did not reset the failure streak");
+    cache.Update(timeout);
+    Check(!cache.Snapshot().valid, "two consecutive timeouts were not cleared");
+
+    // Both 0% and 100% remaining are valid results and reset the failure count.
+    for (int remaining : {0, 100}) {
+        good.weeklyRemaining = remaining;
+        good.weeklyUsed = 100 - remaining;
+        cache.Update(good);
+        cache.Update(empty);
+        Check(cache.Snapshot().valid && cache.Snapshot().weeklyRemaining == remaining,
+              "0/100% quota was not retained through one failure");
+    }
+
+    // Invalid inputs must never leave partial display fields after clearing.
+    auto malformed = good;
+    malformed.valid = false;
+    malformed.lastError = "initialize failed: timeout";
+    cache.Update(malformed);
+    Check(!cache.Snapshot().valid && cache.Snapshot().weeklyRemaining == -1,
+          "invalid response left stale numeric fields after the second failure");
+    cache.Update(good);
+    Check(cache.Snapshot().valid && cache.Snapshot().weeklyRemaining == 100,
+          "successful recovery did not restore cleared usage");
+}
+
 void DisplayTests() {
     CodexAppServerClient client;
     CodexUsageItem item(CodexUsageItem::Kind::Adaptive, client);
@@ -310,6 +393,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string(argv[1]) == "--live") return LiveTest();
         CompatibilityTests();
         DisplayTests();
+        UsageCacheTests();
         if (argc == 3 && std::string(argv[1]) == "--preview") SavePreview(argv[2]);
         std::cout << "All quota parsing and display compatibility tests passed.\n";
         return 0;

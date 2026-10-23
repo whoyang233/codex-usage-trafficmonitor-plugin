@@ -1,6 +1,6 @@
 #pragma once
 #include "PluginInterface.h"
-#include "CodexUsageParser.h"
+#include "CodexUsageCache.h"
 
 // HANDLE and Windows process APIs are used in private members below.
 #ifndef WIN32_LEAN_AND_MEAN
@@ -67,6 +67,9 @@ private:
     void ReaderLoop();
     void PollLoop();
     void DoRefresh();
+    void InitializeAndRefresh();
+    void PublishSnapshot(const CodexUsageSnapshot& snapshot);
+    void PublishFailure(const std::string& error);
 
     // json-rpc
     bool WriteLine(const std::string& line);
@@ -100,7 +103,7 @@ private:
     std::atomic<int> m_nextId{1};
 
     std::mutex m_snapshotMutex;
-    CodexUsageSnapshot m_snapshot;
+    CodexUsageSnapshotCache m_snapshotCache;
 };
 
 // ---------------------------------------------------------------------------

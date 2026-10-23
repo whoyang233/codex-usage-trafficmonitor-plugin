@@ -433,23 +433,19 @@ CodexAppServerClient::~CodexAppServerClient() {
 bool CodexAppServerClient::EnsureStarted() {
     std::lock_guard<std::mutex> lk(m_startMutex);
     if (m_started.load()) return true;
+    m_stop.store(false);
 
     m_codexPath = ResolveCodexExecutable();
     if (m_codexPath.empty()) {
-        std::lock_guard<std::mutex> sl(m_snapshotMutex);
-        m_snapshot.valid = false;
-        m_snapshot.lastError = "Codex CLI not found";
+        PublishFailure("Codex CLI not found");
         return false;
     }
 
     if (!SpawnProcess()) {
-        std::lock_guard<std::mutex> sl(m_snapshotMutex);
-        m_snapshot.valid = false;
-        m_snapshot.lastError = "Failed to spawn codex app-server";
+        PublishFailure("Failed to spawn codex app-server");
         return false;
     }
 
-    m_stop.store(false);
     m_readerThread = std::thread([this] { ReaderLoop(); });
     m_pollerThread = std::thread([this] { PollLoop(); });
 
@@ -632,7 +628,7 @@ void CodexAppServerClient::ReaderLoop() {
     std::string accum;
     accum.reserve(4096);
     char buf[4096];
-    while (!m_stop.load()) {
+    while (!m_stop.load() && m_processAlive.load()) {
         HANDLE h = m_hStdoutRead;
         if (!h || h == INVALID_HANDLE_VALUE) break;
         DWORD avail = 0;
@@ -695,28 +691,26 @@ void CodexAppServerClient::ReaderLoop() {
     InvalidateProcess("reader loop ended");
 }
 
-void CodexAppServerClient::PollLoop() {
-    // initialize handshake
-    {
-        mini_json::Value res; std::string err;
-        if (!Request("initialize",
-                     "{\"clientInfo\":{\"name\":\"codex_usage_tmplugin\","
-                     "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.2\"}}",
-                     res, err, 15000)) {
-            std::lock_guard<std::mutex> sl(m_snapshotMutex);
-            m_snapshot.valid = false;
-            m_snapshot.lastError = "initialize failed: " + err;
-        } else {
-            SendNotify("initialized", "{}");
-            m_initialized.store(true);
-            // initial refresh right away
-            DoRefresh();
-        }
+void CodexAppServerClient::InitializeAndRefresh() {
+    mini_json::Value res;
+    std::string err;
+    if (!Request("initialize",
+                 "{\"clientInfo\":{\"name\":\"codex_usage_tmplugin\","
+                 "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.3\"}}",
+                 res, err, 15000)) {
+        PublishFailure("initialize failed: " + err);
+        InvalidateProcess("initialize failed");
+        return;
     }
+    SendNotify("initialized", "{}");
+    m_initialized.store(true);
+    DoRefresh();
+}
+
+void CodexAppServerClient::PollLoop() {
+    InitializeAndRefresh();
 
     while (!m_stop.load()) {
-        // Wait for poll interval or wake event. Reading the atomic each loop
-        // iteration lets the user change the frequency live.
         int interval = m_pollIntervalMs.load();
         if (interval < 1000) interval = 1000;
         if (m_hWakeEvent) {
@@ -726,23 +720,18 @@ void CodexAppServerClient::PollLoop() {
         }
         if (m_stop.load()) break;
         if (!m_processAlive.load() || !m_initialized.load()) {
-            // The reader thread exits when the process dies. Join it, then
-            // respawn the process and a fresh reader before re-initializing.
+            // Stop the reader before joining, including after a handshake error.
+            // Transport notifications do not count as additional failed refreshes.
+            InvalidateProcess("reconnecting");
             if (m_readerThread.joinable()) m_readerThread.join();
             KillProcess();
             if (m_stop.load()) break;
-            if (SpawnProcess()) {
-                m_readerThread = std::thread([this] { ReaderLoop(); });
-                mini_json::Value res; std::string err;
-                if (Request("initialize",
-                             "{\"clientInfo\":{\"name\":\"codex_usage_tmplugin\","
-                             "\"title\":\"Codex Usage TMPlugin\",\"version\":\"1.0.2\"}}",
-                             res, err, 15000)) {
-                    SendNotify("initialized", "{}");
-                    m_initialized.store(true);
-                    DoRefresh();
-                }
+            if (!SpawnProcess()) {
+                PublishFailure("Failed to spawn codex app-server");
+                continue;
             }
+            m_readerThread = std::thread([this] { ReaderLoop(); });
+            InitializeAndRefresh();
             continue;
         }
         DoRefresh();
@@ -771,22 +760,30 @@ void CodexAppServerClient::DoRefresh() {
     Request("account/read", "{\"refreshToken\":false}", accountRes, err);
     if (!Request("account/rateLimits/read", "{}", rateLimitRes, err)) {
         snap.lastError = "rateLimits/read: " + err;
-        std::lock_guard<std::mutex> sl(m_snapshotMutex);
-        m_snapshot = snap;
+        PublishSnapshot(snap);
         return;
     }
 
     snap = ParseCodexUsageResponse(accountRes, rateLimitRes);
 
-    {
-        std::lock_guard<std::mutex> sl(m_snapshotMutex);
-        m_snapshot = snap;
-    }
+    PublishSnapshot(snap);
+}
+
+void CodexAppServerClient::PublishSnapshot(const CodexUsageSnapshot& snapshot) {
+    if (m_stop.load()) return; // Shutdown cancellation is not a failed refresh.
+    std::lock_guard<std::mutex> sl(m_snapshotMutex);
+    m_snapshotCache.Update(snapshot);
+}
+
+void CodexAppServerClient::PublishFailure(const std::string& error) {
+    CodexUsageSnapshot snapshot;
+    snapshot.lastError = error;
+    PublishSnapshot(snapshot);
 }
 
 bool CodexAppServerClient::GetSnapshot(CodexUsageSnapshot& out) {
     std::lock_guard<std::mutex> sl(m_snapshotMutex);
-    out = m_snapshot;
+    out = m_snapshotCache.Snapshot();
     return out.valid;
 }
 
@@ -1071,7 +1068,7 @@ const wchar_t* CodexUsagePlugin::GetInfo(PluginInfoIndex index) {
         case TMI_DESCRIPTION: return L"\u663e\u793a Codex 5\u5c0f\u65f6/\u6bcf\u5468\u9650\u989d\u5269\u4f59\u767e\u5206\u6bd4";
         case TMI_AUTHOR:      return L"whoyang233";
         case TMI_COPYRIGHT:   return L"MIT";
-        case TMI_VERSION:     return L"1.0.2";
+        case TMI_VERSION:     return L"1.0.3";
         case TMI_URL:         return L"https://github.com/zhongyang219/TrafficMonitor";
         default:              return L"";
     }
